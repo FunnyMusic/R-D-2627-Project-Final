@@ -133,7 +133,7 @@ RUN_TIMINGS="$EVAL_RUN_DIR/timings.csv"
 # --------------------------------------------------------------- compare ----
 compare_runs() {
   [[ -x "$PY_NEMO" ]] || { echo "Python interpreter not found: $PY_NEMO"; exit 1; }
-  "$PY_NEMO" "$ROOT/scripts/compare_diarization_runs.py" "$OUT/8.evaluation/runs"
+  "$PY_NEMO" "$ROOT/scripts/8.evaluation/compare_diarization_runs.py" "$OUT/8.evaluation/runs"
 }
 
 if [[ $COMPARE -eq 1 ]]; then compare_runs; exit 0; fi

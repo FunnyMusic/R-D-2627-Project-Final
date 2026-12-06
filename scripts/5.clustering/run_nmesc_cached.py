@@ -41,8 +41,8 @@ def main():
     x = np.load(root / 'embeddings.npy')
     if x.ndim != 2 or x.shape[0] < 3 or not np.isfinite(x).all():
         raise ValueError(f'Expected finite (N,D) embeddings with N>=3; got {x.shape}')
-    if not (2 <= args.max_speakers < x.shape[0]):
-        raise ValueError('--max-speakers must be >= 2 and smaller than number of windows')
+    if not (1 <= args.max_speakers < x.shape[0]):
+        raise ValueError('--max-speakers must be >= 1 and smaller than number of windows')
     norm = np.linalg.norm(x, axis=1, keepdims=True)
     if np.any(norm < 1e-12):
         raise ValueError('Zero embedding found')
@@ -70,8 +70,8 @@ def main():
     estimated_k, p_hat = nmesc.forward()
     k = int(torch.as_tensor(estimated_k).item())
     p = int(torch.as_tensor(p_hat).item())
-    if not (2 <= k <= args.max_speakers):
-        raise RuntimeError(f'Unexpected estimated speaker count {k}; script supports K>=2')
+    if not (1 <= k <= args.max_speakers):
+        raise RuntimeError(f'Unexpected estimated speaker count {k}; script supports K>=1 and K<=max_speakers={args.max_speakers}')
     graph = getAffinityGraphMat(affinity, p)
     graph_np = torch.as_tensor(graph).cpu().numpy().astype(np.float64)
     graph_np = np.maximum(0.0, 0.5 * (graph_np + graph_np.T))
