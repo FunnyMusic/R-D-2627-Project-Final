@@ -36,7 +36,7 @@ def split_sessions(path: Path, data_dir: Path):
     group = None
     for lineno, line in enumerate(path.read_text(encoding='utf-8-sig', errors='replace').splitlines(), 1):
         s = line.strip()
-        if s.startswith('Train Set'):
+        if s.startswith('Train Set') or s.startswith('Test Set'):
             group = train
         elif s.startswith('Dev Set'):
             group = dev
@@ -202,7 +202,7 @@ def main():
     model = None
     rows = []
     failures = []
-    print(f'Corrected EAR1 split: {len(train)} train + {len(dev)} dev, {EXCLUDED} excluded.', flush=True)
+    print(f'Selected sessions: {len(train)} train/test + {len(dev)} dev, {EXCLUDED} excluded.', flush=True)
     print(f'Targets: {len(targets)} recordings; threshold={args.threshold:g}; frame={STEP:g}s', flush=True)
     print('Input VAD is annotation-derived oracle proxy; no RTTM read for predictions.', flush=True)
     for index, (session, ch) in enumerate(targets, 1):
@@ -214,6 +214,8 @@ def main():
             if not audio.is_file():
                 audio = data_dir / session / f'{ch}.wav'
             vad_path = root / 'outputs' / '0.setup' / 'vad' / f'{tag}.vad'
+            if not vad_path.is_file():
+                vad_path = vad_path.with_suffix('.dav')
             if not audio.is_file() or not vad_path.is_file():
                 raise FileNotFoundError(f'Audio or VAD missing: {audio} / {vad_path}')
             with wave.open(str(audio), 'rb') as wf:

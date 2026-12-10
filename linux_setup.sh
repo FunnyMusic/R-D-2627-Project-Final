@@ -47,6 +47,8 @@ echo "Checking Python syntax and command-line entry points"
 "$PY_PYANNOTE" -m compileall -q "$ROOT/scripts"
 "$PY_PYANNOTE" scripts/0.setup/prepare_diarization_data.py --help >/dev/null
 "$PY_PYANNOTE" scripts/0.setup/prepare_oracle_vad.py --help >/dev/null
+"$PY_PYANNOTE" scripts/0.setup/prepare_test_dataset.py --help >/dev/null
+"$PY_PYANNOTE" scripts/1.pre-processing/ear1_preprocess.py --help >/dev/null
 "$PY_PYANNOTE" scripts/2.pyannote/ear1_e7c_batch_state_export.py --help >/dev/null
 "$PY_PYANNOTE" scripts/3.hybrid_windows/prepare_hybrid_windows.py --help >/dev/null
 "$PY_TITANET" scripts/4.titanet_embedding/extract_window_embeddings.py --help >/dev/null
@@ -63,6 +65,7 @@ PYTHONPATH="$ROOT/scripts/4.titanet_embedding${PYTHONPATH:+:$PYTHONPATH}" \
 PYTHONPATH="$ROOT/scripts/6.short_speech_assignment:$ROOT/scripts/7.overlap_speaker_attribution${PYTHONPATH:+:$PYTHONPATH}" \
   "$PY_TITANET" -m unittest discover -s "$ROOT/tests" -p 'test_assign_*.py'
 "$PY_PYANNOTE" scripts/0.setup/prepare_oracle_vad.py --self-test
+"$PY_PYANNOTE" scripts/0.setup/prepare_test_dataset.py --self-test
 
 echo "Preparing RTTM annotations from $DATA_PATH"
 "$PY_PYANNOTE" scripts/0.setup/prepare_diarization_data.py "$DATA_PATH" --source R1
