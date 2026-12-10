@@ -19,7 +19,6 @@ relevant environment; otherwise it runs on CPU. Set `DEVICE=cpu` to force CPU,
 or `DEVICE=cuda` to require CUDA. When CUDA is active, parallel recording jobs
 are limited to one to avoid loading multiple GPU models at once.
 
-
 ## Native Windows setup (PowerShell 5.1 or later)
 
 No WSL or Git Bash is required. Install 64-bit Python 3.11 and 3.13 with the Windows Python launcher (`py -0p`). The Windows setup uses separate CPU-only PyTorch builds and the Windows-specific dependency snapshots. Linux requirements are unchanged.
@@ -81,12 +80,41 @@ The supplied `split_tr55_dev7.lst` contains 59 training and 4 development IDs, d
 
 The model directory has inconsistent Git LFS attributes for two committed binary files; coordinate a repository-wide correction with the team. Do not stage model files or datasets as part of Windows support.
 
+## Test Set
+
+Use the dedicated test-set runner to format the supplied audio/VAD data and run
+the inference pipeline without reference RTTMs or DER evaluation:
+
+```bash
+./linux_run_testset.sh
+```
+
+This creates `Train&Dev_test_formatted/<session>/D1.wav` and `R1.wav`, plus
+`Train&Dev_test_formatted/sessions.lst` and VAD files under
+`outputs/0.setup/vad/`. The final RTTM files are written under
+`outputs/7.overlap_speaker_attribution/runs/testset_nmesc/`.
+
+```bash
+./linux_run_testset.sh prepare
+./linux_run_testset.sh run
+./linux_run_testset.sh clean
+./linux_run_testset.sh clean --dry-run
+./linux_run_testset.sh rerun
+```
+
+`prepare` builds the model cache only. `run` executes the complete test run.
+`clean` removes only per-recording test caches and the dedicated
+`testset_nmesc` run directories; it keeps the formatted audio and VAD inputs.
+Use `rerun` to clean those results and immediately run the test set again.
+Check `clean --dry-run` to see which existing output files would be removed.
+
 ## Output structure
 
 Generated files are grouped by the stage that creates them:
 
 ```text
 outputs/
+	1.pre-processing/           # 16 kHz 32-bit PCM resampled/dereverberated WAV caches
 	0.setup/rttm_correct/       # reference RTTM exports and conversion reports
 	0.setup/vad/                # merged speech regions and validation report
 	2.pyannote/speech_states/   # E7C states, scores, and region CSVs

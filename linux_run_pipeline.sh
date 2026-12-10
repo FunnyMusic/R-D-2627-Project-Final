@@ -3,6 +3,7 @@
 # EAR1 pipeline (Linux)
 #
 #   FROZEN STAGE (run once, shared by all clustering experiments)
+#     1) EAR-1 preprocessing         [.venv-pyannote]
 #     2) E7C state export            [.venv-pyannote]
 #     3) hybrid windows              [.venv-pyannote]
 #     4) TitaNet window embeddings   [.venv-titanet-nmesc]
@@ -21,10 +22,11 @@
 #   ./linux_run_pipeline.sh --compare                                 # compare average DER of all runs
 #
 # Modes:
-#   --prepare            run only steps 2-4 (build the frozen cache), no clustering
-#   --freeze             never run steps 2-4; run steps 5-8 on the cached results.
+#   --prepare            run only steps 1-4 (build the frozen cache), no clustering
+#   --freeze             never run steps 1-4; run steps 5-8 on the cached results.
 #                        Recordings without a complete cache are skipped.
-#   (neither)            run all steps; steps 2-4 are skipped if their output exists
+#   --skip-evaluation    run steps 2-7 without reference RTTMs or DER evaluation (test sets)
+#   (neither)            run all steps; steps 1-4 are skipped if their output exists
 #   --compare            print the average DER of every run in outputs/8.evaluation/runs/ and exit
 #
 # Selection:
@@ -80,9 +82,10 @@ DEVICE="${DEVICE:-auto}"          # auto = CUDA when available, otherwise CPU
 
 DATA_DIR="${DATA_DIR:-$ROOT/Train&Dev_v4-small}"
 OUT="$ROOT/outputs"
+PREPROCESSED_DATA_DIR="$OUT/1.pre-processing"
 
 SESSION=""; ALL=0; CHANNEL=""; SPLIT_FILE=""; FORCE=0
-PREPARE_ONLY=0; FREEZE=0; COMPARE=0; JOBS=1
+PREPARE_ONLY=0; FREEZE=0; COMPARE=0; JOBS=1; SKIP_EVALUATION=0
 ALGO="nmesc"; RUN_NAME=""; CLUSTER_SCRIPT=""; CLUSTER_ARGS=""; CLUSTER_ARGS_SET=0
 E7C_BATCH_DONE=0
 
@@ -97,6 +100,7 @@ while [[ $# -gt 0 ]]; do
     --force)          FORCE=1; shift ;;
     --prepare)        PREPARE_ONLY=1; shift ;;
     --freeze)         FREEZE=1; shift ;;
+    --skip-evaluation) SKIP_EVALUATION=1; shift ;;
     --compare)        COMPARE=1; shift ;;
     --jobs)           JOBS="$2"; shift 2 ;;
     --algo)           ALGO="$2"; shift 2 ;;
@@ -133,7 +137,7 @@ RUN_TIMINGS="$EVAL_RUN_DIR/timings.csv"
 # --------------------------------------------------------------- compare ----
 compare_runs() {
   [[ -x "$PY_NEMO" ]] || { echo "Python interpreter not found: $PY_NEMO"; exit 1; }
-  "$PY_NEMO" "$ROOT/scripts/compare_diarization_runs.py" "$OUT/8.evaluation/runs"
+  "$PY_NEMO" "$ROOT/scripts/8.evaluation/compare_diarization_runs.py" "$OUT/8.evaluation/runs"
 }
 
 if [[ $COMPARE -eq 1 ]]; then compare_runs; exit 0; fi
@@ -191,10 +195,10 @@ list_sessions() {
   done
 }
 
-# Print the path of <channel>.WAV or <channel>.wav inside a session folder
+# Prefer the preprocessed WAV; fall back to source audio for setup/frozen-cache compatibility.
 find_audio() {  # $1=session $2=channel
   local f
-  for f in "$DATA_DIR/$1/$2.WAV" "$DATA_DIR/$1/$2.wav"; do
+  for f in "$PREPROCESSED_DATA_DIR/$1/$2.wav" "$DATA_DIR/$1/$2.WAV" "$DATA_DIR/$1/$2.wav"; do
     [[ -f "$f" ]] && { echo "$f"; return 0; }
   done
   return 1
@@ -235,6 +239,37 @@ print_timings() {  # $1=file $2=title
            END { for (k in n) printf "%-34s %5d %10d %9.1f %8d\n", k, n[k], t[k], t[k]/n[k], m[k] }' "$1" | sort
 }
 
+# Preprocess selected recordings before the batch pyannote step.
+batch_preprocessing() {
+  local s c source output name log t0 rc
+  mkdir -p "$PREPROCESSED_DATA_DIR" "$OUT/1.pre-processing/logs"
+  for s in "${SESSIONS[@]}"; do
+    for c in "${CHANNELS[@]}"; do
+      source=""
+      [[ -f "$DATA_DIR/$s/$c.WAV" ]] && source="$DATA_DIR/$s/$c.WAV"
+      [[ -f "$DATA_DIR/$s/$c.wav" ]] && source="$DATA_DIR/$s/$c.wav"
+      [[ -n "$source" ]] || continue
+      output="$PREPROCESSED_DATA_DIR/$s/$c.wav"
+      name="${s}_${c}"
+      log="$OUT/1.pre-processing/logs/${name}.log"
+      if [[ $FORCE -eq 0 && -f "$output" ]]; then
+        continue
+      fi
+      echo "   [run ] 1 preprocessing $name"
+      mkdir -p "$(dirname "$output")"
+      t0=$SECONDS
+      "$PY_OVERLAP" "$ROOT/scripts/1.pre-processing/ear1_preprocess.py" "$source" "$output" >"$log" 2>&1
+      rc=$?
+      TIMING_FILE="$PREP_TIMINGS"
+      record_time "$name" "1 preprocessing" $((SECONDS - t0))
+      if [[ $rc -ne 0 || ! -f "$output" ]]; then
+        echo "   [FAIL] 1 preprocessing $name (exit $rc) - see $log"
+        exit 1
+      fi
+    done
+  done
+}
+
 # Run step 2 (pyannote) once for all selected sessions: the model is loaded only once.
 batch_e7c() {
   local s c need=() seen=" " reg
@@ -253,10 +288,11 @@ batch_e7c() {
   mkdir -p "$PREP_LOG_DIR" "$OUT/2.pyannote/speech_states/E7C"
   local log="$PREP_LOG_DIR/e7c_batch.log" extra=()
   [[ $FORCE -eq 1 ]] && extra=(--overwrite)
-  echo "=== Step 1 batch: E7C for ${#need[@]} session(s), channel(s): ${CHANNELS[*]} ==="
+  echo "=== Step 2 batch: E7C for ${#need[@]} session(s), channel(s): ${CHANNELS[*]} ==="
   local t0=$SECONDS
     "$PY_OVERLAP" "$ROOT/scripts/2.pyannote/ear1_e7c_batch_state_export.py" \
-      --root "$ROOT" --data-dir "$DATA_DIR" --sessions "${need[@]}" --channels "${CHANNELS[@]}" \
+      --root "$ROOT" --data-dir "$PREPROCESSED_DATA_DIR" --split-file "${SPLIT_FILE:-$ROOT/split_tr55_dev7.lst}" \
+      --sessions "${need[@]}" --channels "${CHANNELS[@]}" \
       --model "$MODEL" --device "$DEVICE" --output-dir "$OUT/2.pyannote/speech_states/E7C" "${extra[@]}" >"$log" 2>&1
   local rc=$?
   TIMING_FILE="$PREP_TIMINGS"
@@ -283,7 +319,7 @@ process_recording() {
     return 2
   fi
   ref="$OUT/0.setup/rttm_correct/${name}.rttm"
-  if [[ $PREPARE_ONLY -eq 0 && ! -f "$ref" ]]; then
+  if [[ $PREPARE_ONLY -eq 0 && $SKIP_EVALUATION -eq 0 && ! -f "$ref" ]]; then
     echo "   [skip] no reference RTTM: $ref"
     return 2
   fi
@@ -299,20 +335,27 @@ process_recording() {
   local short_diag="$SHORT_ASSIGN_RUN_DIR/${name}_short_speech_assignment.csv"
   local final_rttm="$OVERLAP_ATTRIBUTION_RUN_DIR/${name}_overlap_attributed.rttm"
 
-  # ---------------- frozen stage: steps 2-4 ----------------
+  # ---------------- frozen stage: steps 1-4 ----------------
   if [[ $FREEZE -eq 1 ]]; then
-    if [[ ! -f "$regions" || ! -f "$windows" || ! -f "$embdir/embeddings.npy" ]]; then
+    local preprocessed="$PREPROCESSED_DATA_DIR/$session/$ch.wav"
+    if [[ ! -f "$preprocessed" || ! -f "$regions" || ! -f "$windows" || ! -f "$embdir/embeddings.npy" ]]; then
       echo "   [skip] frozen cache incomplete (run --prepare first):"
+      [[ -f "$preprocessed" ]]          || echo "          missing $preprocessed"
       [[ -f "$regions" ]]               || echo "          missing $regions"
       [[ -f "$windows" ]]               || echo "          missing $windows"
       [[ -f "$embdir/embeddings.npy" ]] || echo "          missing $embdir/embeddings.npy"
       return 2
     fi
-    echo "   [frozen] steps 2-4 (using cached results)"
+    echo "   [frozen] steps 1-4 (using cached results)"
   else
     mkdir -p "$PREP_LOG_DIR" "$OUT/3.hybrid_windows" "$OUT/2.pyannote/speech_states/E7C"
     LOGFILE="$PREP_LOG_DIR/${name}.log"; : > "$LOGFILE"
     TIMING_FILE="$PREP_TIMINGS"
+
+    # 1) EAR-1 preprocessing  [.venv-pyannote]
+    local preprocessed="$PREPROCESSED_DATA_DIR/$session/$ch.wav"
+    run_step "1 preprocessing" "$preprocessed" \
+      "$PY_OVERLAP" "$ROOT/scripts/1.pre-processing/ear1_preprocess.py" "$audio" "$preprocessed" || return 1
 
     # 2) E7C: pyannote 0/1/2 state export  [.venv-pyannote]
     if [[ $E7C_BATCH_DONE -eq 1 && -f "$regions" ]]; then
@@ -322,7 +365,8 @@ process_recording() {
       [[ $FORCE -eq 1 ]] && e7c_extra=(--overwrite)
       run_step "2 E7C state export" "$regions" \
         "$PY_OVERLAP" "$ROOT/scripts/2.pyannote/ear1_e7c_batch_state_export.py" \
-          --root "$ROOT" --data-dir "$DATA_DIR" --sessions "$session" --channels "$ch" \
+          --root "$ROOT" --data-dir "$PREPROCESSED_DATA_DIR" --split-file "${SPLIT_FILE:-$ROOT/split_tr55_dev7.lst}" \
+          --sessions "$session" --channels "$ch" \
           --model "$MODEL" --device "$DEVICE" --output-dir "$OUT/2.pyannote/speech_states/E7C" "${e7c_extra[@]}" || return 1
     fi
 
@@ -335,7 +379,7 @@ process_recording() {
     # 4) TitaNet embeddings  [.venv-titanet-nmesc]
     run_step "4 TitaNet embeddings" "$embdir/embeddings.npy" \
       "$PY_NEMO" scripts/4.titanet_embedding/extract_window_embeddings.py \
-        --windows "$windows" --root "$ROOT" --data-dir "$DATA_DIR" \
+        --windows "$windows" --root "$ROOT" --data-dir "$PREPROCESSED_DATA_DIR" \
         --output-dir "$embdir" --min-seconds "$MIN_EMBED_SECONDS" --device "$DEVICE" || return 1
   fi
 
@@ -386,6 +430,8 @@ process_recording() {
     "$PY_NEMO" scripts/7.overlap_speaker_attribution/attribute_overlap_speakers.py \
       --base-rttm "$short_rttm" --regions "$regions" \
       --output "$final_rttm" "${extra[@]}" || return 1
+
+  [[ $SKIP_EVALUATION -eq 1 ]] && return 0
 
   # 8) DER evaluation  [.venv-pyannote] (always re-run, it is cheap)
   local evallog="$EVAL_RUN_DIR/logs/${name}_eval.log"
@@ -467,13 +513,15 @@ if [[ $PREPARE_ONLY -eq 0 ]]; then
     echo "channel:        $CHANNEL"
     echo "jobs:           $JOBS (threads/job: ${THREADS:-auto})"
     echo "device:         $DEVICE"
+    echo "skip_evaluation: $SKIP_EVALUATION"
   } > "$EVAL_RUN_DIR/run_config.txt"
-  echo "Run: $RUN_NAME  (algo: $ALGO, frozen steps 2-4: $([[ $FREEZE -eq 1 ]] && echo yes || echo no), jobs: $JOBS)"
+  echo "Run: $RUN_NAME  (algo: $ALGO, frozen steps 1-4: $([[ $FREEZE -eq 1 ]] && echo yes || echo no), jobs: $JOBS)"
 else
-  echo "Preparing frozen cache (steps 2-4 only, jobs: $JOBS)"
+  echo "Preparing frozen cache (steps 1-4 only, jobs: $JOBS)"
 fi
 
-# Step 1 once for everything (model loaded a single time)
+# Frozen preprocessing and Step 2 once for everything (models reused where possible)
+[[ $FREEZE -eq 0 ]] && batch_preprocessing
 [[ $FREEZE -eq 0 ]] && batch_e7c
 
 JOB_LIST=()
