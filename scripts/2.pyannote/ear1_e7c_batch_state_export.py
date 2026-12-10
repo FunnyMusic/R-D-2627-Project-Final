@@ -44,14 +44,22 @@ def split_sessions(path: Path, data_dir: Path):
             if group is None:
                 raise ValueError(f'{path}:{lineno}: session outside Train/Dev section')
             group.append(s)
-    # if len(train) != 55 or len(dev) != 7:
-    #     raise ValueError(f'Corrected protocol requires 55 train / 7 dev; got {len(train)} / {len(dev)}')
-    # if len(set(train + dev)) != 62 or EXCLUDED in train + dev:
-    #     raise ValueError('Split has repeated IDs or contains excluded session '+EXCLUDED)
+    if not train or not dev or len(set(train + dev)) != len(train + dev):
+        raise ValueError(f'Empty split or repeated session IDs: {path}')
+    if EXCLUDED in train + dev:
+        raise ValueError(f'Excluded session {EXCLUDED} appears in {path}')
     missing = [s for s in train + dev if not (data_dir / s).is_dir()]
     if missing:
         raise FileNotFoundError(f'Missing session directories: {missing}')
     return train, dev
+
+
+def metadata_path(path: Path, root: Path) -> str:
+    """Keep repository-local paths relative; allow external datasets."""
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return str(path.absolute())
 
 
 def write_csv_atomic(path: Path, columns, rows):
@@ -276,7 +284,7 @@ def main():
             write_csv_atomic(region_path,
                              ['start_seconds','end_seconds','duration_seconds','state'], regions)
             metadata = {'session':session, 'channel':ch, 'split':'train' if session in train else 'development',
-                        'audio':str(audio.relative_to(root)), 'vad':str(vad_path.relative_to(root)),
+                        'audio':metadata_path(audio, root), 'vad':metadata_path(vad_path, root),
                         'vad_kind':'annotation-derived oracle proxy', 'model':'pyannote-segmentation-3.0 pretrained',
                         'model_checkpoint':args.model, 'threshold':args.threshold, 'frame_seconds':STEP,
                         'score_source':str(source), 'duration_seconds':duration,

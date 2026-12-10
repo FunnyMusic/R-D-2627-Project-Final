@@ -226,3 +226,7 @@ __marimo__/
 #custom
 Train&Dev*/
 outputs/
+
+# Local Windows review bundles
+windows_finalization*.zip
+windows_support*.zip
